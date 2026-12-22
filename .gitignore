@@ -1,0 +1,29 @@
+# 環境變數與金鑰憑證
+.env
+.env.*
+*.key
+*.pem
+credentials*.json
+service-account*.json
+
+# 暫存檔與 Office 鎖定檔
+~$*.xlsx
+~$*.xls
+~$*.docx
+~$*.doc
+*.tmp
+*.bak
+
+# Excel 資料檔（含捐款明細，僅留本機不推送至公開儲存庫）
+*.xlsx
+*.xls
+
+# 系統與編輯器檔案
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python / Node 快取
+__pycache__/
+*.pyc
+node_modules/

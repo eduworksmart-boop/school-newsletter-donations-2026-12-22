@@ -17,6 +17,7 @@ service-account*.json
 # Excel 資料檔（含捐款明細，僅留本機不推送至公開儲存庫）
 *.xlsx
 *.xls
+publication_rules.local.json
 
 # 系統與編輯器檔案
 .DS_Store

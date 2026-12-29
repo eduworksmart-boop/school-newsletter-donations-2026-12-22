@@ -1,17 +1,24 @@
 from collections import defaultdict
 from pathlib import Path
+import json
 import re
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-VERSION = "v3.0"
-GENERATED_DATE = "2026-12-22"
+VERSION = "v4.0"
+GENERATED_DATE = "2026-12-29"
+PERIOD_START = "1150505"
+PERIOD_END = "1151231"
+PERIOD_LABEL = "115年5月5日至115年12月31日"
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SOURCE_XLSX = BASE_DIR / "115年度全部捐款彙整表_1150504至1151231.xlsx"
 OUTPUT_DIR = BASE_DIR / "output"
-OUTPUT_XLSX = OUTPUT_DIR / f"校刊捐款芳名錄_1150504至1151231_{VERSION}.xlsx"
+OUTPUT_XLSX = OUTPUT_DIR / f"校刊捐款芳名錄_{PERIOD_START}至{PERIOD_END}_{VERSION}.xlsx"
+
+# 本期順延清單是本機資料，不納入公開版控。
+DEFERRED_CONFIG = BASE_DIR / "publication_rules.local.json"
 
 # 資料夾內額外 .txt 檔標示的補助項目
 TXT_SUPPLEMENTS = [
@@ -113,7 +120,27 @@ def parse_source_workbook(xlsx_path: Path):
     return grouped_items, raw_items
 
 
-def aggregate_by_donor(grouped_items):
+def select_current_period(raw_items, deferred_receipts):
+    """依原始收據日期及本期順延清單篩選，再依項目及捐贈者重建彙整。"""
+    current_rows = [
+        row for row in raw_items
+        if PERIOD_START <= row["date"] <= PERIOD_END
+        and row["receipt_no"] not in deferred_receipts
+    ]
+    groups = {}
+    for row in current_rows:
+        key = (row["source"], row["raw_category"], row["receipt_type"], row["donor"])
+        group = groups.setdefault(key, {**row, "count": 0, "amount": 0, "details": []})
+        group["count"] += 1
+        group["amount"] += row["amount"]
+        group["details"].append(f"{row['date']} ({row['receipt_no']}, {row['amount']:,}元)")
+    for group in groups.values():
+        detail = "、".join(group["details"])
+        group["note"] = f"原彙整表 {group['count']} 筆：{detail}" if group["count"] > 1 else f"單據：{detail}"
+    return list(groups.values()), current_rows
+
+
+def aggregate_by_donor(grouped_items, supplements):
     """跨項目同單位累計加總，依總金額由高至低排序。"""
     by_donor = defaultdict(lambda: {"amount": 0, "items": [], "count": 0, "notes": []})
     for g in grouped_items:
@@ -124,7 +151,7 @@ def aggregate_by_donor(grouped_items):
             d["items"].append(g["item_name"])
         d["notes"].append(f"{g['item_name']} {g['amount']:,}元（{g['note']}）")
 
-    for t in TXT_SUPPLEMENTS:
+    for t in supplements:
         d = by_donor[t["donor"]]
         d["amount"] += t["amount"]
         d["count"] += 1
@@ -160,7 +187,7 @@ def style_range(ws, min_col, min_row, max_col, max_row, font=None, fill=None, bo
                 cell.alignment = alignment
 
 
-def build_output_workbook(donor_totals, raw_items, output_path: Path):
+def build_output_workbook(donor_totals, raw_items, supplements, output_path: Path):
     wb = openpyxl.Workbook()
 
     thin_side = Side(border_style="thin", color="2F75B5")
@@ -200,7 +227,7 @@ def build_output_workbook(donor_totals, raw_items, output_path: Path):
     ws_print.row_dimensions[1].height = 28
 
     ws_print.merge_cells("A2:C2")
-    ws_print["A2"] = "115年5月5日到116年1月20日為止"
+    ws_print["A2"] = PERIOD_LABEL
     ws_print["A2"].font = font_subtitle
     ws_print["A2"].fill = subtitle_fill
     ws_print["A2"].alignment = Alignment(horizontal="center", vertical="center")
@@ -281,7 +308,7 @@ def build_output_workbook(donor_totals, raw_items, output_path: Path):
     ws1.row_dimensions[1].height = 28
 
     ws1.merge_cells("A2:D2")
-    ws1["A2"] = f"115年5月4日至115年12月31日（跨項目累計1萬元以上為主表，1萬元以下合併列於表尾）｜產出日期：{GENERATED_DATE}"
+    ws1["A2"] = f"{PERIOD_LABEL}（跨項目累計1萬元以上為主表，未滿1萬元合併列於表尾）｜產出日期：{GENERATED_DATE}"
     ws1["A2"].font = font_subtitle
     ws1["A2"].fill = subtitle_fill
     ws1["A2"].alignment = Alignment(horizontal="center", vertical="center")
@@ -373,7 +400,7 @@ def build_output_workbook(donor_totals, raw_items, output_path: Path):
     ws2.row_dimensions[1].height = 28
 
     ws2.merge_cells("A2:J2")
-    ws2["A2"] = f"含資料夾內所有檔案（Excel 42 筆 + TXT 2 筆，共 44 筆）｜統計期間：115/05/04～115/12/31｜產出日期：{GENERATED_DATE}"
+    ws2["A2"] = f"本期刊登明細（Excel {len(raw_items)} 筆 + TXT {len(supplements)} 筆，共 {len(raw_items) + len(supplements)} 筆）｜{PERIOD_LABEL}｜產出日期：{GENERATED_DATE}"
     ws2["A2"].font = font_subtitle
     ws2["A2"].fill = subtitle_fill
     ws2["A2"].alignment = Alignment(horizontal="center", vertical="center")
@@ -391,7 +418,7 @@ def build_output_workbook(donor_totals, raw_items, output_path: Path):
     ws2.row_dimensions[3].height = 24
 
     all_rows = list(raw_items)
-    for t in TXT_SUPPLEMENTS:
+    for t in supplements:
         all_rows.append(
             {
                 "source": t["source"],
@@ -450,7 +477,7 @@ def build_output_workbook(donor_totals, raw_items, output_path: Path):
     # =========================================================
     # Sheet 3: 跨項目同單位彙總（共26位／家）
     # =========================================================
-    ws3 = wb.create_sheet("跨項目同單位彙總（共26位／家）")
+    ws3 = wb.create_sheet(f"跨項目同單位彙總（共{len(donor_totals)}位／家）")
 
     ws3.merge_cells("A1:G1")
     ws3["A1"] = f"跨項目同單位加總彙整（{VERSION}）"
@@ -460,7 +487,7 @@ def build_output_workbook(donor_totals, raw_items, output_path: Path):
     ws3.row_dimensions[1].height = 28
 
     ws3.merge_cells("A2:G2")
-    ws3["A2"] = f"跨項目累計達1萬元以上共 {len(over_10k)} 位／家，低於1萬元共 {len(under_10k)} 位／家｜產出日期：{GENERATED_DATE}"
+    ws3["A2"] = f"{PERIOD_LABEL}｜跨項目累計達1萬元以上共 {len(over_10k)} 位／家，低於1萬元共 {len(under_10k)} 位／家｜產出日期：{GENERATED_DATE}"
     ws3["A2"].font = font_subtitle
     ws3["A2"].fill = subtitle_fill
     ws3["A2"].alignment = Alignment(horizontal="center", vertical="center")
@@ -515,9 +542,13 @@ def build_output_workbook(donor_totals, raw_items, output_path: Path):
 
 
 def main():
-    grouped_items, raw_items = parse_source_workbook(SOURCE_XLSX)
-    donor_totals = aggregate_by_donor(grouped_items)
-    build_output_workbook(donor_totals, raw_items, OUTPUT_XLSX)
+    _, raw_items = parse_source_workbook(SOURCE_XLSX)
+    rules = json.loads(DEFERRED_CONFIG.read_text(encoding="utf-8"))
+    grouped_items, current_rows = select_current_period(raw_items, set(rules["deferred_receipts"]))
+    supplements = [row for row in TXT_SUPPLEMENTS if row["donor"] not in rules["deferred_supplement_donors"]]
+    donor_totals = aggregate_by_donor(grouped_items, supplements)
+    assert sum(row["amount"] for row in current_rows + supplements) == sum(d["amount"] for d in donor_totals)
+    build_output_workbook(donor_totals, current_rows, supplements, OUTPUT_XLSX)
     print(f"Generated: {OUTPUT_XLSX}")
     print(f"Unique donors: {len(donor_totals)} (>=10k: {sum(1 for d in donor_totals if d['amount'] >= 10000)}, <10k: {sum(1 for d in donor_totals if d['amount'] < 10000)})")
     print(f"Total amount: {sum(d['amount'] for d in donor_totals):,}")
